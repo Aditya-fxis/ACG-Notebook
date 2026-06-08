@@ -47,11 +47,6 @@ class ColorGradingDashboard:
         """
         Initialize the color grading dashboard components.
         """
-        if not HAS_WIDGETS:
-            raise ImportError(
-                "ipywidgets and IPython are required to run ColorGradingDashboard. "
-                "Please install them via: pip install ipywidgets IPython"
-            )
         self.grader = grader if grader is not None else ColorGrader()
         self._init_widgets()
         self._setup_layout()
@@ -68,27 +63,37 @@ class ColorGradingDashboard:
             description='Reference (Style)', accept='image/*', multiple=False, layout=widgets.Layout(width='250px')
         )
 
-    SLIDER_SPECS = [
-        ('slider_tgt_exp',      0.0,  -2.0, 2.0,  0.1,  'Tgt Exposure:'),
-        ('slider_tgt_contrast', 1.0,   0.5, 1.5,  0.05, 'Tgt Contrast:'),
-        ('slider_tgt_sat',      1.0,   0.0, 2.0,  0.05, 'Tgt Saturation:'),
-        ('slider_tgt_temp',     0.0,  -0.5, 0.5,  0.05, 'Tgt Temp (W/C):'),
-        ('slider_tgt_tint',     0.0,  -0.5, 0.5,  0.05, 'Tgt Tint (G/M):'),
-        ('slider_chroma',       0.65,  0.0, 1.0,  0.01, 'Chroma Shift:'),
-        ('slider_skin',         0.75,  0.0, 1.0,  0.01, 'Skin Protection:'),
-        ('slider_curve',        0.20,  0.0, 0.5,  0.01, 'Film Curve:'),
-    ]
-
     def _init_sliders(self):
         """
         Instantiate interactive configuration sliders.
         """
-        layout = widgets.Layout(margin='5px 0px')
-        for attr, val, mn, mx, step, desc in self.SLIDER_SPECS:
-            setattr(self, attr, widgets.FloatSlider(
-                value=val, min=mn, max=mx, step=step,
-                description=desc, layout=layout
-            ))
+        self.slider_chroma = widgets.FloatSlider(
+            value=0.65, min=0.0, max=1.0, step=0.01, description='Chroma Shift:', layout=widgets.Layout(margin='5px 0px')
+        )
+        self.slider_skin = widgets.FloatSlider(
+            value=0.75, min=0.0, max=1.0, step=0.01, description='Skin Protection:', layout=widgets.Layout(margin='5px 0px')
+        )
+        self.slider_curve = widgets.FloatSlider(
+            value=0.20, min=0.0, max=0.5, step=0.01, description='Film Curve:', layout=widgets.Layout(margin='5px 0px')
+        )
+        self.slider_rolloff = widgets.FloatSlider(
+            value=85.0, min=50.0, max=100.0, step=1.0, description='Hl Rolloff:', layout=widgets.Layout(margin='5px 0px')
+        )
+        self.slider_skin_l = widgets.FloatSlider(
+            value=0.5, min=0.0, max=1.0, step=0.05, description='Skin L Pres:', layout=widgets.Layout(margin='5px 0px')
+        )
+        self.slider_skin_chroma_low = widgets.FloatSlider(
+            value=2.0, min=0.0, max=10.0, step=0.5, description='Skin Chr Low:', layout=widgets.Layout(margin='5px 0px')
+        )
+        self.slider_skin_chroma_high = widgets.FloatSlider(
+            value=8.0, min=5.0, max=25.0, step=0.5, description='Skin Chr High:', layout=widgets.Layout(margin='5px 0px')
+        )
+        self.slider_mkl_reg = widgets.FloatSlider(
+            value=0.02, min=0.001, max=0.1, step=0.001, description='MKL Reg:', layout=widgets.Layout(margin='5px 0px'), readout_format='.3f'
+        )
+        self.slider_damp_skin = widgets.FloatSlider(
+            value=0.70, min=0.5, max=1.0, step=0.05, description='Damp Skin:', layout=widgets.Layout(margin='5px 0px')
+        )
 
     def _init_controls(self):
         """
@@ -113,36 +118,33 @@ class ColorGradingDashboard:
         self._init_sliders()
         self._init_controls()
 
-    def _create_tgt_box(self):
-        """
-        Create target image adjustments layout container.
-        """
-        return widgets.VBox([
-            widgets.HTML("<h4>Target Image Adjustments (Pre-Grading)</h4>"),
-            self.slider_tgt_exp, self.slider_tgt_contrast, self.slider_tgt_sat,
-            self.slider_tgt_temp, self.slider_tgt_tint
-        ], layout=widgets.Layout(border='1px solid #ddd', padding='10px', margin='10px 0px'))
-
     def _create_grading_box(self):
         """
         Create color grading options layout container.
         """
+        advanced_box = widgets.VBox([
+            self.slider_rolloff, self.slider_skin_l,
+            self.slider_skin_chroma_low, self.slider_skin_chroma_high,
+            self.slider_mkl_reg, self.slider_damp_skin
+        ])
+        accordion = widgets.Accordion(children=[advanced_box])
+        accordion.set_title(0, 'Advanced Tuning')
         return widgets.VBox([
             widgets.HTML("<h4>Color Grading Pipeline Options</h4>"),
-            self.slider_chroma, self.slider_skin, self.slider_curve, self.chk_preserve_lum
+            self.slider_chroma, self.slider_skin, self.slider_curve, self.chk_preserve_lum,
+            accordion
         ], layout=widgets.Layout(border='1px solid #ddd', padding='10px', margin='10px 0px'))
 
     def _setup_layout(self):
         """
         Organize sub-widgets into layouts.
         """
-        tgt_box = self._create_tgt_box()
         grading_box = self._create_grading_box()
         self.panel = widgets.VBox([
             widgets.HTML("<h3>AI Reference Color Grading Interactive Dashboard</h3>"),
-            widgets.HTML("<p style='color:gray;margin-top:-10px;'>Upload files, adjust target properties, modify grading options, and click Grade.</p>"),
+            widgets.HTML("<p style='color:gray;margin-top:-10px;'>Upload files, modify grading options, and click Grade.</p>"),
             widgets.HBox([self.uploader_target, self.uploader_ref]),
-            widgets.HBox([tgt_box, grading_box], layout=widgets.Layout(gap='20px')),
+            widgets.HBox([grading_box], layout=widgets.Layout(gap='20px')),
             widgets.HBox([self.btn_grade, self.btn_download], layout=widgets.Layout(gap='15px')),
             widgets.HTML("<hr style='margin: 15px 0;'/>"),
             self.out_dashboard
@@ -227,81 +229,61 @@ class ColorGradingDashboard:
         plt.tight_layout()
         plt.show()
 
-    def _adjust_tgt(self, img: np.ndarray) -> np.ndarray:
-        """
-        Helper method to apply slider target adjustments to an image.
-        """
-        return adjust_image(
-            img,
-            exposure=self.slider_tgt_exp.value,
-            contrast=self.slider_tgt_contrast.value,
-            saturation=self.slider_tgt_sat.value,
-            temperature=self.slider_tgt_temp.value,
-            tint=self.slider_tgt_tint.value
-        )
-
-    def _grade_and_save(self, tgt_full_adj: np.ndarray, stats: dict):
+    def _grade_and_save(self, tgt_full_adj: np.ndarray, stats: dict, **kwargs):
         """
         Helper method to apply color grade to full resolution image and save.
         """
-        print(f"Applying color grade to adjusted target: {tgt_full_adj.shape[1]}x{tgt_full_adj.shape[0]}")
+        print(f"Applying color grade to target: {tgt_full_adj.shape[1]}x{tgt_full_adj.shape[0]}")
         graded_full = self.grader.apply_reference_grade(
             tgt_full_adj, stats,
             chroma_strength=self.slider_chroma.value,
             skin_protection=self.slider_skin.value,
             preserve_luminance=self.chk_preserve_lum.value,
-            film_curve=self.slider_curve.value
+            film_curve=self.slider_curve.value,
+            **kwargs
         )
         save_and_convert_to_pil(graded_full).save("graded_output.png")
         print("Saved high-resolution output successfully as 'graded_output.png'")
-
-    def _apply_grade_preview(self, tgt_low_adj: np.ndarray, stats: dict) -> np.ndarray:
-        """
-        Helper method to apply color grade to the preview resolution image.
-        """
-        return self.grader.apply_reference_grade(
-            tgt_low_adj, stats,
-            chroma_strength=self.slider_chroma.value,
-            skin_protection=self.slider_skin.value,
-            preserve_luminance=self.chk_preserve_lum.value,
-            film_curve=self.slider_curve.value
-        )
 
     def _run_grading_pipeline(self):
         """
         Load images, calculate statistics, grade target and generate outputs.
         """
         target_low, target_full, ref_low = self._load_images()
-        tgt_low_adj = self._adjust_tgt(target_low)
-        stats = self.grader.extract_lab_statistics(tgt_low_adj, ref_low)
-        self._grade_and_save(self._adjust_tgt(target_full), stats)
-        preview = self._apply_grade_preview(tgt_low_adj, stats)
-        self._display_results(tgt_low_adj, ref_low, preview)
+        opts = {
+            'skin_chroma_low': self.slider_skin_chroma_low.value,
+            'skin_chroma_high': self.slider_skin_chroma_high.value,
+            'skin_l_preserve': self.slider_skin_l.value,
+            'mkl_regularization': self.slider_mkl_reg.value,
+            'chroma_damp_skin': self.slider_damp_skin.value,
+            'rolloff': self.slider_rolloff.value
+        }
+        stats = self.grader.extract_lab_statistics(target_low, ref_low, **opts)
+        self._grade_and_save(target_full, stats, **opts)
+        preview = self.grader.apply_reference_grade(
+            target_low, stats,
+            chroma_strength=self.slider_chroma.value,
+            skin_protection=self.slider_skin.value,
+            preserve_luminance=self.chk_preserve_lum.value,
+            film_curve=self.slider_curve.value,
+            **opts
+        )
+        self._display_results(target_low, ref_low, preview)
         self.btn_download.layout.visibility = 'visible'
-
-    def _set_processing_state(self, processing: bool):
-        """
-        Toggle button disabled and description state during processing.
-        """
-        self.btn_grade.disabled = processing
-        self.btn_grade.description = 'Processing...' if processing else 'Apply Color Grade'
-        if processing:
-            self.btn_download.layout.visibility = 'hidden'
 
     def on_grade_clicked(self, b):
         """
         Process user request to run the reference style transfer pipeline.
         """
-        self._set_processing_state(True)
+        self.btn_grade.disabled = True
+        self.btn_grade.description = 'Processing...'
+        self.btn_download.layout.visibility = 'hidden'
         with self.out_dashboard:
             clear_output(wait=True)
             try:
                 self._run_grading_pipeline()
-            except (urllib.error.URLError, FileNotFoundError, OSError) as err:
+            except (urllib.error.URLError, FileNotFoundError, OSError, ValueError) as err:
                 print(f"Error processing assets or network resource: {err}")
-            except Exception as err:
-                import traceback
-                print(f"Unexpected color grading error ({type(err).__name__}):")
-                traceback.print_exc()
-        self._set_processing_state(False)
+        self.btn_grade.disabled = False
+        self.btn_grade.description = 'Apply Color Grade'
 

@@ -4,8 +4,7 @@ import urllib.request
 import urllib.error
 import numpy as np
 from PIL import Image
-
-from color_space import ColorSpaceConverter
+from color_space import lab_to_rgb
 
 def srgb_to_linear(img: np.ndarray) -> np.ndarray:
     """
@@ -36,10 +35,6 @@ def load_image_from_source(source, max_size=512) -> np.ndarray:
     """
     Download or load an image target from a local file path or network URL.
     """
-    if source is None:
-        raise ValueError("Image source cannot be None.")
-    if not isinstance(source, (str, bytes, os.PathLike)) and not hasattr(source, 'read'):
-        raise TypeError(f"Unsupported image source type: {type(source)}. Expected string, path, or file-like object.")
     if not isinstance(source, str):
         return load_image_from_pil(Image.open(source), max_size)
     if source.startswith(('http://', 'https://')):
@@ -112,12 +107,11 @@ def adjust_image(
     img = _adjust_contrast_sat(img, contrast, saturation)
     return np.clip(img, 0.0, 1.0)
 
-
-def lab_to_rgb_patch(lab_val: np.ndarray) -> np.ndarray:
+def lab_to_rgb_patch(lab_mean: np.ndarray) -> np.ndarray:
     """
-    Convert a single LAB color coordinate to sRGB [0, 1] for display purposes.
+    Convert a 1D lab mean array into a 1D RGB patch array for visualization.
     """
-    lab_arr = np.array([[lab_val]], dtype=np.float32)
-    rgb_arr = ColorSpaceConverter.lab_to_rgb(lab_arr)[0, 0]
-    return linear_to_srgb(rgb_arr)
+    lab_patch = np.array(lab_mean).reshape(1, 1, 3)
+    rgb_patch = lab_to_rgb(lab_patch)
+    return rgb_patch.reshape(3)
 

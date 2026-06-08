@@ -2,8 +2,10 @@ import logging
 from typing import Dict, Tuple, List
 import numpy as np
 
+# Import helper functions
 from helper import srgb_to_linear, linear_to_srgb
-from color_space import ColorSpaceConverter, smoothstep
+from color_space import to_lab, lab_to_rgb
+from grader_stats import ColorStatisticsExtractor
 
 # Setup logger
 logger = logging.getLogger("ColorGraderColab")
@@ -12,91 +14,68 @@ class ColorGrader:
     """
     Color grader using luminance-zone 3x3 MKL transfer in LAB color space.
     """
-    _DEFAULTS = {
-        'mkl_variance_floor': 5.0,
-        'chroma_shift_cap_skin': 8.0,
-        'chroma_shift_cap_default': 15.0,
-        'skin_ratio_threshold': 0.15,
-        'shadow_percentile': 20,
-        'highlight_percentile': 80,
-        'skin_a_center': 16.0,
-        'skin_a_spread': 8.0,
-        'skin_b_center': 20.0,
-        'skin_b_spread': 10.0,
-        'skin_hue_low_start': 10.0,
-        'skin_hue_low_end': 25.0,
-        'skin_hue_high_start': 65.0,
-        'skin_hue_high_end': 80.0,
-        'highlight_rolloff': 85.0
-    }
-
-    def __init__(self, **kwargs):
+    def __init__(self):
         """
-        Initialize ColorGrader with default and overridden instance attributes.
+        Initializes the color grader and its statistical extractor dependency.
         """
-        for k, v in self._DEFAULTS.items():
-            setattr(self, k, v)
-        for k, v in kwargs.items():
-            setattr(self, k.lower(), v)
+        self.stats_extractor = ColorStatisticsExtractor()
 
     def to_lab(self, img: np.ndarray) -> np.ndarray:
         """
-        Convert a linear RGB image to CIELAB space.
+        Converts a linear RGB image to CIELAB space.
         """
-        return ColorSpaceConverter.rgb_to_lab(img)
+        return to_lab(img)
 
     def _to_lab(self, img: np.ndarray) -> np.ndarray:
         """
-        Backward-compatible alias for to_lab.
+        Internal backward-compatible alias for to_lab.
         """
-        return self.to_lab(img)
-
-    @staticmethod
-    def _inv_f(v: np.ndarray, d: float) -> np.ndarray:
-        """
-        Evaluate inverse function component for CIELAB to XYZ mapping.
-        """
-        return ColorSpaceConverter._inv_f(v, d)
+        return to_lab(img)
 
     def lab_to_rgb(self, lab: np.ndarray) -> np.ndarray:
         """
-        Convert a CIELAB image to linear RGB space.
+        Converts a CIELAB image back to linear RGB space.
         """
-        return ColorSpaceConverter.lab_to_rgb(lab)
+        return lab_to_rgb(lab)
 
     def _lab_to_rgb(self, lab: np.ndarray) -> np.ndarray:
         """
-        Backward-compatible alias for lab_to_rgb.
+        Internal backward-compatible alias for lab_to_rgb.
         """
-        return self.lab_to_rgb(lab)
+        return lab_to_rgb(lab)
 
-    # --- Grading Core Helper Functions ---
+    @staticmethod
+    def smoothstep(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
+        """
+        Evaluates a smooth cubic interpolation mask weight for blending.
+        """
+        t = np.clip((x - edge0) / (edge1 - edge0), 0, 1)
+        return t * t * (3 - 2 * t)
+
     def _get_zone_mean(self, stats: dict, zone_key: str) -> np.ndarray:
         """
-        Extract a zone's mean LAB values.
+        Retrieves the 3D LAB mean color vector for a specific luminance zone.
         """
         z = stats[zone_key]
         return np.array([z['l_mean'], z['a_mean'], z['b_mean']])
 
     def _blend_zone_means(self, stats: dict, sw: np.ndarray, mw: np.ndarray, hw: np.ndarray, is_ref: bool) -> np.ndarray:
         """
-        Interpolate target or reference means across shadows, midtones, and highlights.
+        Linearly interpolates the 3D zone mean vectors for each pixel based on its shadow, midtone, and highlight weights.
         """
-        suffix = '_ref' if is_ref else ''
-        sh_m = self._get_zone_mean(stats, f'shadows{suffix}')
-        md_m = self._get_zone_mean(stats, f'midtones{suffix}')
-        hi_m = self._get_zone_mean(stats, f'highlights{suffix}')
-        return (sw[:, np.newaxis] * sh_m +
-                mw[:, np.newaxis] * md_m +
-                hw[:, np.newaxis] * hi_m)
+        sfx = '_ref' if is_ref else ''
+        sh_m = self._get_zone_mean(stats, f'shadows{sfx}')
+        md_m = self._get_zone_mean(stats, f'midtones{sfx}')
+        hi_m = self._get_zone_mean(stats, f'highlights{sfx}')
+        return (sw[:, np.newaxis] * sh_m + mw[:, np.newaxis] * md_m + hw[:, np.newaxis] * hi_m)
 
     def _get_blended_mkl_params(self, stats: dict, norm_L: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
-        Blend 3x3 MKL linear transform matrices and 1x3 zone means based on L weight.
+        Interpolates the MKL transfer matrices and mean adjustments at every pixel based on lightness (L).
         """
         sh_t, hi_t = stats['shadow_threshold'], stats['highlight_threshold']
-        sw = smoothstep(sh_t + 0.1, sh_t - 0.1, norm_L)
-        hw = smoothstep(hi_t - 0.1, hi_t + 0.1, norm_L)
+        sw = self.smoothstep(sh_t + 0.1, sh_t - 0.1, norm_L)
+        hw = self.smoothstep(hi_t - 0.1, hi_t + 0.1, norm_L)
         mw = np.clip(1.0 - sw - hw, 0.0, 1.0)
         m_sh = np.array(stats['shadows']['mkl_matrix']).reshape(3, 3)
         m_md = np.array(stats['midtones']['mkl_matrix']).reshape(3, 3)
@@ -108,184 +87,188 @@ class ColorGrader:
         ref_mean = self._blend_zone_means(stats, sw, mw, hw, True)
         return blended_M, target_mean, ref_mean
 
-    def _resolve_hue_bounds(self, hue_low_start, hue_low_end, hue_high_start, hue_high_end):
+    def _apply_skin_protection(self, lab_flat: np.ndarray, blended_lab: np.ndarray, L: np.ndarray, skin_protection: float, hue_low_start: float = 10.0, hue_low_end: float = 25.0, hue_high_start: float = 65.0, hue_high_end: float = 80.0, **kwargs) -> np.ndarray:
         """
-        Helper to resolve optional hue parameters with defaults.
+        Protects skin tone pixels from extreme chrominance modifications by blending back the original colors.
         """
-        return (
-            hue_low_start  if hue_low_start  is not None else self.skin_hue_low_start,
-            hue_low_end    if hue_low_end    is not None else self.skin_hue_low_end,
-            hue_high_start if hue_high_start is not None else self.skin_hue_high_start,
-            hue_high_end   if hue_high_end   is not None else self.skin_hue_high_end,
-        )
-
-    def _compute_skin_blend_weight(self, lab_flat: np.ndarray, hue_low_start: float = None, hue_low_end: float = None, hue_high_start: float = None, hue_high_end: float = None) -> np.ndarray:
-        """
-        Compute skin tone probability weight array based on hue, redness, and chroma.
-        """
-        h_l_s, h_l_e, h_h_s, h_h_e = self._resolve_hue_bounds(
-            hue_low_start, hue_low_end, hue_high_start, hue_high_end
-        )
         a_c, b_c = lab_flat[:, 1], lab_flat[:, 2]
         chroma_c = np.sqrt(a_c**2 + b_c**2)
-        hueAngle = np.degrees(np.arctan2(b_c, a_c))
-        hueLow = smoothstep(h_l_s, h_l_e, hueAngle)
-        hueHigh = 1.0 - smoothstep(h_h_s, h_h_e, hueAngle)
-        chroma_factor = smoothstep(2.0, 8.0, chroma_c)
-        redness_factor = smoothstep(0.0, 5.0, a_c)
-        return hueLow * hueHigh * chroma_factor * redness_factor
-
-    def _apply_skin_protection(self, lab_flat: np.ndarray, blended_lab: np.ndarray, L: np.ndarray, skin_protection: float, hue_low_start: float = None, hue_low_end: float = None, hue_high_start: float = None, hue_high_end: float = None) -> np.ndarray:
-        """
-        Protect human skin tone values from extreme chrominance modifications.
-        """
-        skin_w = self._compute_skin_blend_weight(lab_flat, hue_low_start, hue_low_end, hue_high_start, hue_high_end)
+        hue_angle = np.degrees(np.arctan2(b_c, a_c))
+        hue_low = self.smoothstep(hue_low_start, hue_low_end, hue_angle)
+        hue_high = 1.0 - self.smoothstep(hue_high_start, hue_high_end, hue_angle)
+        skin_w = hue_low * hue_high * self.smoothstep(kwargs.get('skin_chroma_low', 2.0), kwargs.get('skin_chroma_high', 8.0), chroma_c) * self.smoothstep(kwargs.get('skin_a_low', 0.0), kwargs.get('skin_a_high', 5.0), a_c)
         prot = skin_w * skin_protection
+        l_pres = kwargs.get('skin_l_preserve', 0.5)
         out_lab = blended_lab.copy()
         out_lab[:, 1] = (1.0 - prot) * blended_lab[:, 1] + prot * lab_flat[:, 1]
         out_lab[:, 2] = (1.0 - prot) * blended_lab[:, 2] + prot * lab_flat[:, 2]
-        out_lab[:, 0] = (1.0 - prot * 0.5) * blended_lab[:, 0] + (prot * 0.5) * L
+        out_lab[:, 0] = (1.0 - prot * l_pres) * blended_lab[:, 0] + (prot * l_pres) * L
         return out_lab
 
-
-    def _apply_highlight_desat(self, lab_flat: np.ndarray, rolloff: float = None) -> np.ndarray:
+    def _apply_highlight_desat(self, lab_flat: np.ndarray, rolloff: float = 85.0, **kwargs) -> np.ndarray:
         """
-        Apply white roll-off desaturating highlights to avoid clipping bounds.
+        Rolls off saturation smoothly in the extreme brightness ranges to prevent digital clipping.
         """
-        r_val = rolloff if rolloff is not None else self.highlight_rolloff
-        t_hi = np.clip((lab_flat[:, 0] - r_val) / (100.0 - r_val), 0, 1)
-        scale = 1.0 - t_hi * 0.6
+        max_factor = kwargs.get('desat_max_factor', 0.6)
+        t_hi = np.clip((lab_flat[:, 0] - rolloff) / (100.0 - rolloff + 1e-9), 0, 1)
+        scale = 1.0 - t_hi * max_factor
         out_lab = lab_flat.copy()
         out_lab[:, 1] *= scale
         out_lab[:, 2] *= scale
         return out_lab
 
-    def _apply_film_curve(self, graded_linear: np.ndarray, film_curve: float) -> np.ndarray:
+    def _apply_film_curve(self, graded_linear: np.ndarray, film_curve: float, **kwargs) -> np.ndarray:
         """
-        Apply S-curve filmic contrast grading.
+        Applies a cinematic contrast S-curve mapping function to the final linear RGB pixels.
         """
         if film_curve <= 0.0:
             return graded_linear
+        scale = kwargs.get('film_curve_scale', 0.15)
         g = np.power(np.clip(graded_linear, 0, 1), 1.0 / 2.2)
-        s = g - film_curve * 0.15 * np.sin(2 * np.pi * g)
+        s = g - film_curve * scale * np.sin(2 * np.pi * g)
         return np.power(np.clip(s, 0, 1), 2.2)
 
-    def _apply_mkl_transfer(self, lab_flat: np.ndarray, M: np.ndarray, t_mean: np.ndarray, r_mean: np.ndarray, chroma_strength: float) -> np.ndarray:
+    def _get_optional_kwargs(self, kwargs: dict) -> Tuple[dict, dict]:
         """
-        Apply Monge-Kantorovich Linear transfer on flat LAB coordinates.
+        Extract optional skin protection and desaturation parameters from kwargs.
         """
-        centered = lab_flat - t_mean
-        matched = np.einsum('nij,nj->ni', M, centered) + r_mean
-        return lab_flat + chroma_strength * (matched - lab_flat)
-
-    # --- OCP-Compliant Pipeline Stages ---
-    def _apply_mkl_stage(self, lab_flat: np.ndarray, config: dict, context: dict) -> np.ndarray:
-        stats = context['stats']
-        norm_L = np.clip(context['L'] / 100.0, 0.1, 0.9)
-        blended_M, target_mean, ref_mean = self._get_blended_mkl_params(stats, norm_L)
-        return self._apply_mkl_transfer(
-            lab_flat, blended_M, target_mean, ref_mean, config.get('chroma_strength', 0.65)
-        )
-
-    def _apply_skin_protection_stage(self, lab_flat: np.ndarray, config: dict, context: dict) -> np.ndarray:
-        return self._apply_skin_protection(
-            context['orig_lab_flat'], lab_flat, context['L'], config.get('skin_protection', 0.75)
-        )
-
-    def _apply_highlight_desat_stage(self, lab_flat: np.ndarray, config: dict, context: dict) -> np.ndarray:
-        return self._apply_highlight_desat(lab_flat)
-
-    def _apply_luminance_preservation_stage(self, lab_flat: np.ndarray, config: dict, context: dict) -> np.ndarray:
-        if config.get('preserve_luminance', True):
-            out = lab_flat.copy()
-            out[:, 0] = context['L']
-            return out
-        return lab_flat
-
-    def _get_pipeline_stages(self) -> List[Tuple[str, callable]]:
-        """
-        Return the sequential steps of the grading pipeline to comply with OCP.
-        """
-        return [
-            ('mkl_transfer', self._apply_mkl_stage),
-            ('skin_protection', self._apply_skin_protection_stage),
-            ('highlight_desat', self._apply_highlight_desat_stage),
-            ('luminance_preservation', self._apply_luminance_preservation_stage)
+        skin_keys = [
+            'hue_low_start', 'hue_low_end', 'hue_high_start', 'hue_high_end',
+            'skin_chroma_low', 'skin_chroma_high', 'skin_a_low', 'skin_a_high', 'skin_l_preserve'
         ]
+        skin_kwargs = {k: kwargs[k] for k in skin_keys if k in kwargs}
+        desat_keys = ['rolloff', 'desat_max_factor']
+        desat_kwargs = {k: kwargs[k] for k in desat_keys if k in kwargs}
+        return skin_kwargs, desat_kwargs
 
-    def apply_reference_grade(self, target_linear: np.ndarray, stats: dict, **kwargs) -> np.ndarray:
+    def apply_reference_grade(self, target_linear: np.ndarray, stats: dict, chroma_strength: float = 0.65, skin_protection: float = 0.75, preserve_luminance: bool = True, film_curve: float = 0.20, **kwargs) -> np.ndarray:
         """
-        Apply style grading parameters mapping target linear image.
+        Applies the overall MKL mapping style transfer sequence from the target to reference.
         """
         h, w, c = target_linear.shape
-        orig_lab_flat = self.to_lab(target_linear).reshape(-1, 3)
-        context = {
-            'orig_lab_flat': orig_lab_flat,
-            'L': orig_lab_flat[:, 0],
-            'h': h,
-            'w': w,
-            'stats': stats
-        }
-        current = orig_lab_flat
-        for name, stage_func in self._get_pipeline_stages():
-            current = stage_func(current, kwargs, context)
-        graded_linear = self.lab_to_rgb(current.reshape(h, w, 3))
-        return self._apply_film_curve(graded_linear, kwargs.get('film_curve', 0.20))
+        target_lab = self.to_lab(target_linear)
+        lab_flat = target_lab.reshape(-1, 3)
+        L = lab_flat[:, 0]
+        blended_M, target_mean, ref_mean = self._get_blended_mkl_params(stats, np.clip(L / 100.0, 0.1, 0.9))
+        matched_lab = np.einsum('nij,nj->ni', blended_M, lab_flat - target_mean) + ref_mean
+        blended_lab = lab_flat + chroma_strength * (matched_lab - lab_flat)
+        skin_kwargs, desat_kwargs = self._get_optional_kwargs(kwargs)
+        protected_lab = self._apply_skin_protection(lab_flat, blended_lab, L, skin_protection, **skin_kwargs)
+        desat_lab = self._apply_highlight_desat(protected_lab, **desat_kwargs)
+        if preserve_luminance:
+            desat_lab[:, 0] = L
+        graded_linear = self.lab_to_rgb(desat_lab.reshape(h, w, 3))
+        return self._apply_film_curve(graded_linear, film_curve)
 
     def _calc_mkl_step(self, lab_flat, sw, mw, hw, m_sh, m_md, m_hi, t_sh, t_md, t_hi, r_sh, r_md, r_hi, chroma_strength, h, w):
         """
-        Helper to run custom zone-blend MKL step and return RGB image.
+        Helper that processes an individual MKL step component mapping layer.
         """
         M = sw[:, np.newaxis, np.newaxis] * m_sh + mw[:, np.newaxis, np.newaxis] * m_md + hw[:, np.newaxis, np.newaxis] * m_hi
         t_mean = sw[:, np.newaxis] * t_sh + mw[:, np.newaxis] * t_md + hw[:, np.newaxis] * t_hi
         r_mean = sw[:, np.newaxis] * r_sh + mw[:, np.newaxis] * r_md + hw[:, np.newaxis] * r_hi
-        blended = self._apply_mkl_transfer(lab_flat, M, t_mean, r_mean, chroma_strength)
+        centered = lab_flat - t_mean
+        matched = np.einsum('nij,nj->ni', M, centered) + r_mean
+        blended = lab_flat + chroma_strength * (matched - lab_flat)
         return self.lab_to_rgb(blended.reshape(h, w, 3))
 
-    def _compute_stepwise_stages(self, steps, lab_flat, L, stats, h, w, **config):
+    def _compute_post_mkl_steps(self, steps, lab_flat, L, chroma_strength, skin_protection, preserve_luminance, film_curve, h, w, **kwargs):
         """
-        Execute MKL sub-stages for the stepwise process.
+        Computes the later pipeline sequence (skin protection, desaturation, curve) for stepwise tracking.
         """
-        sh_t, hi_t = stats['shadow_threshold'], stats['highlight_threshold']
-        norm_L = np.clip(L / 100.0, 0.1, 0.9)
-        sw = smoothstep(sh_t + 0.1, sh_t - 0.1, norm_L)
-        hw = smoothstep(hi_t - 0.1, hi_t + 0.1, norm_L)
-        mw = np.clip(1.0 - sw - hw, 0.0, 1.0)
-        m_sh, m_md, m_hi = [np.array(stats[z]['mkl_matrix']).reshape(3, 3) for z in ['shadows', 'midtones', 'highlights']]
-        t_sh, t_md, t_hi = [self._get_zone_mean(stats, z) for z in ['shadows', 'midtones', 'highlights']]
-        r_sh, r_md, r_hi = [self._get_zone_mean(stats, f'{z}_ref') for z in ['shadows', 'midtones', 'highlights']]
-        I, chroma_strength = np.eye(3), config.get('chroma_strength', 0.65)
+        blended_lab = self.to_lab(steps['full_mkl']).reshape(-1, 3)
+        skin_kwargs, desat_kwargs = self._get_optional_kwargs(kwargs)
+        protected_lab = self._apply_skin_protection(lab_flat, blended_lab, L, skin_protection, **skin_kwargs)
+        steps['skin_protection'] = self.lab_to_rgb(protected_lab.reshape(h, w, 3))
+        desat_lab = self._apply_highlight_desat(protected_lab, **desat_kwargs)
+        steps['highlight_desat'] = self.lab_to_rgb(desat_lab.reshape(h, w, 3))
+        final_lab = desat_lab.copy()
+        if preserve_luminance:
+            final_lab[:, 0] = L
+        steps['luminance_preservation'] = self.lab_to_rgb(final_lab.reshape(h, w, 3))
+        steps['film_curve'] = self._apply_film_curve(steps['luminance_preservation'], film_curve)
+
+    def _compute_stepwise_stages(self, steps, lab_flat, L, norm_L, sw, mw, hw, stats, chroma_strength, skin_protection, preserve_luminance, film_curve, h, w, **kwargs):
+        """
+        Executes sequence components logic individually for visual rendering analysis.
+        """
+        m_sh = np.array(stats['shadows']['mkl_matrix']).reshape(3, 3)
+        m_md = np.array(stats['midtones']['mkl_matrix']).reshape(3, 3)
+        m_hi = np.array(stats['highlights']['mkl_matrix']).reshape(3, 3)
+        t_sh, t_md, t_hi = self._get_zone_mean(stats, 'shadows'), self._get_zone_mean(stats, 'midtones'), self._get_zone_mean(stats, 'highlights')
+        r_sh, r_md, r_hi = self._get_zone_mean(stats, 'shadows_ref'), self._get_zone_mean(stats, 'midtones_ref'), self._get_zone_mean(stats, 'highlights_ref')
+        I = np.eye(3)
         steps['highlight_only'] = self._calc_mkl_step(lab_flat, sw, mw, hw, I, I, m_hi, t_sh, t_md, t_hi, t_sh, t_md, r_hi, chroma_strength, h, w)
         steps['highlight_midtone'] = self._calc_mkl_step(lab_flat, sw, mw, hw, I, m_md, m_hi, t_sh, t_md, t_hi, t_sh, r_md, r_hi, chroma_strength, h, w)
         steps['full_mkl'] = self._calc_mkl_step(lab_flat, sw, mw, hw, m_sh, m_md, m_hi, t_sh, t_md, t_hi, r_sh, r_md, r_hi, chroma_strength, h, w)
+        self._compute_post_mkl_steps(steps, lab_flat, L, chroma_strength, skin_protection, preserve_luminance, film_curve, h, w, **kwargs)
 
-
-    def apply_reference_grade_stepwise(self, target_linear: np.ndarray, stats: dict, **kwargs) -> Dict[str, np.ndarray]:
+    def apply_reference_grade_stepwise(
+        self, target_linear: np.ndarray, stats: dict, chroma_strength: float = 0.65,
+        skin_protection: float = 0.75, preserve_luminance: bool = True, film_curve: float = 0.20,
+        **kwargs
+    ) -> Dict[str, np.ndarray]:
         """
-        Apply style grading parameters mapping target linear image step-by-step.
+        Evaluates and tracks intermediate results in the grading pipeline sequence.
         """
         h, w, c = target_linear.shape
-        orig_lab_flat = self.to_lab(target_linear).reshape(-1, 3)
-        context = {
-            'orig_lab_flat': orig_lab_flat,
-            'L': orig_lab_flat[:, 0],
-            'h': h,
-            'w': w,
-            'stats': stats
-        }
         steps = {'original': target_linear.copy()}
-        self._compute_stepwise_stages(steps, orig_lab_flat, context['L'], stats, h, w, **kwargs)
-        
-        current_lab = self.to_lab(steps['full_mkl']).reshape(-1, 3)
-        stages = [
-            ('skin_protection', self._apply_skin_protection_stage),
-            ('highlight_desat', self._apply_highlight_desat_stage),
-            ('luminance_preservation', self._apply_luminance_preservation_stage)
-        ]
-        for name, stage_func in stages:
-            current_lab = stage_func(current_lab, kwargs, context)
-            steps[name] = self.lab_to_rgb(current_lab.reshape(h, w, 3))
-        
-        steps['film_curve'] = self._apply_film_curve(steps['luminance_preservation'], kwargs.get('film_curve', 0.20))
+        target_lab = self.to_lab(target_linear)
+        lab_flat = target_lab.reshape(-1, 3)
+        L = lab_flat[:, 0]
+        norm_L = np.clip(L / 100.0, 0.1, 0.9)
+        sh_t, hi_t = stats['shadow_threshold'], stats['highlight_threshold']
+        sw = self.smoothstep(sh_t + 0.1, sh_t - 0.1, norm_L)
+        hw = self.smoothstep(hi_t - 0.1, hi_t + 0.1, norm_L)
+        mw = np.clip(1.0 - sw - hw, 0.0, 1.0)
+        self._compute_stepwise_stages(steps, lab_flat, L, norm_L, sw, mw, hw, stats, chroma_strength, skin_protection, preserve_luminance, film_curve, h, w, **kwargs)
         return steps
 
+    def _process_all_zones(self, stats: dict, t_zs: dict, r_zs: dict, **kwargs):
+        """
+        Processes MKL transfer parameters across all zones.
+        """
+        m_vf = kwargs.get('mkl_variance_floor', self.stats_extractor.MKL_VARIANCE_FLOOR)
+        c_sc_s = kwargs.get('chroma_shift_cap_skin', self.stats_extractor.CHROMA_SHIFT_CAP_SKIN)
+        c_sc_d = kwargs.get('chroma_shift_cap_default', self.stats_extractor.CHROMA_SHIFT_CAP_DEFAULT)
+        s_rt = kwargs.get('skin_ratio_threshold', self.stats_extractor.SKIN_RATIO_THRESHOLD)
+        for zone in ['shadows', 'midtones', 'highlights']:
+            s_z, r_z = self.stats_extractor._process_zone_stat(t_zs[zone], r_zs[zone], m_vf, c_sc_s, c_sc_d, s_rt)
+            stats[zone] = s_z
+            stats[f'{zone}_ref'] = r_z
+
+    def extract_lab_statistics(self, target: np.ndarray, reference: np.ndarray, **kwargs) -> Dict:
+        """
+        Leverages the statistics extractor to calculate reference parameters.
+        """
+        self._validate_image_ranges(target, reference)
+        t_lab, r_lab = self.to_lab(target), self.to_lab(reference)
+        sp = kwargs.get('shadow_percentile', self.stats_extractor.SHADOW_PERCENTILE)
+        hp = kwargs.get('highlight_percentile', self.stats_extractor.HIGHLIGHT_PERCENTILE)
+        sh, hi = self.stats_extractor._get_adaptive_thresholds(t_lab[:, :, 0], sp, hp)
+        r_sh, r_hi = self.stats_extractor._get_adaptive_thresholds(r_lab[:, :, 0], sp, hp)
+        t_w = self.stats_extractor._compute_zone_weights(t_lab[:, :, 0], sh, hi)
+        r_w = self.stats_extractor._compute_zone_weights(r_lab[:, :, 0], r_sh, r_hi)
+        t_zs = self.stats_extractor._compute_zone_stats(t_lab, t_w, **kwargs)
+        r_zs = self.stats_extractor._compute_zone_stats(r_lab, r_w, **kwargs)
+        stats = {'shadow_threshold': sh, 'highlight_threshold': hi}
+        self._process_all_zones(stats, t_zs, r_zs, **kwargs)
+        return stats
+
+    def _check_max_val(self, name: str, val: float):
+        """
+        Warns if an image's maximum pixel value exceeds standard linear ranges.
+        """
+        if val > 1.0:
+            logger.warning(f"ColorGrader: {name} image values > 1.0. Expected linear RGB [0,1]. Got max={val:.2f}")
+
+    def _validate_image_ranges(self, target: np.ndarray, reference: np.ndarray):
+        """
+        Ensures target and reference linear RGB inputs are in range.
+        """
+        if {target.ndim, reference.ndim} != {3}:
+            raise ValueError("Images must have 3 dimensions (H, W, C).")
+        if {target.shape[2], reference.shape[2]} != {3}:
+            raise ValueError("Images must have 3 color channels.")
+        self._check_max_val('target', float(target.max()))
+        self._check_max_val('reference', float(reference.max()))

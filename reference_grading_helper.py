@@ -3,10 +3,8 @@ reference_grading_helper.py
 ===========================
 Backward-compatible wrapper entry point that imports and exposes all logic
 for the AI Reference Color Grading Pipeline.
-All implementation code has been divided into modular files: helper.py, grader.py, and dashboard.py.
 """
 
-# 1. Imports from helper.py (Utilities & Image adjustments)
 from helper import (
     srgb_to_linear,
     linear_to_srgb,
@@ -18,57 +16,49 @@ from helper import (
     lab_to_rgb_patch
 )
 
-# 2. Imports from grader.py (Computational grading models)
-from grader import (
-    ColorGrader
-)
-from grader_stats import (
-    ColorStatisticsExtractor
-)
+from grader import ColorGrader
+from grader_stats import ColorStatisticsExtractor
+from color_space import to_lab, lab_to_rgb
+from dashboard import ColorGradingDashboard
 
 def apply_reference_grade(target_linear, stats, grader, *args, **kwargs):
     """
-    Backward-compatible module wrapper for apply_reference_grade method on ColorGrader.
+    Applies the full reference color grading pipeline to the target image.
+    Delegates to ColorGrader.apply_reference_grade.
     """
     return grader.apply_reference_grade(target_linear, stats, *args, **kwargs)
 
 def apply_reference_grade_stepwise(target_linear, stats, grader, *args, **kwargs):
     """
-    Backward-compatible module wrapper for apply_reference_grade_stepwise method on ColorGrader.
+    Applies the reference color grading pipeline step-by-step, returning intermediate results.
+    Delegates to ColorGrader.apply_reference_grade_stepwise.
     """
     return grader.apply_reference_grade_stepwise(target_linear, stats, *args, **kwargs)
 
-# --- Backward-compatible wrappers for internal helper functions called directly in notebook cells ---
-
-def _get_blended_mkl_params(stats, norm_L, grader=None, *args, **kwargs):
+def _get_blended_mkl_params(stats, norm_L, *args, grader=None, **kwargs):
     """
-    Wrapper delegating to ColorGrader._get_blended_mkl_params.
+    Computes blended Monge-Kantorovich Linear transfer parameters based on luminance zones.
     """
     g = grader if grader is not None else ColorGrader()
     return g._get_blended_mkl_params(stats, norm_L, *args, **kwargs)
 
-def _apply_skin_protection(lab_flat, blended_lab, L, skin_protection, grader=None, *args, **kwargs):
+def _apply_skin_protection(lab_flat, blended_lab, L, skin_protection, *args, grader=None, **kwargs):
     """
-    Wrapper delegating to ColorGrader._apply_skin_protection.
+    Applies protection to detected skin tones by blending them back toward their original colors.
     """
     g = grader if grader is not None else ColorGrader()
     return g._apply_skin_protection(lab_flat, blended_lab, L, skin_protection, *args, **kwargs)
 
-def _apply_highlight_desat(lab_flat, rolloff=None, grader=None, *args, **kwargs):
+def _apply_highlight_desat(lab_flat, *args, rolloff=85.0, grader=None, **kwargs):
     """
-    Wrapper delegating to ColorGrader._apply_highlight_desat.
+    Desaturates extremely bright pixels (highlights) to avoid color clipping near pure white.
     """
     g = grader if grader is not None else ColorGrader()
     return g._apply_highlight_desat(lab_flat, rolloff, *args, **kwargs)
 
-def _apply_film_curve(graded_linear, film_curve, grader=None, *args, **kwargs):
+def _apply_film_curve(graded_linear, film_curve, *args, grader=None, **kwargs):
     """
-    Wrapper delegating to ColorGrader._apply_film_curve.
+    Applies a cinematic S-curve to the graded image to enhance contrast in shadows and highlights.
     """
     g = grader if grader is not None else ColorGrader()
     return g._apply_film_curve(graded_linear, film_curve, *args, **kwargs)
-
-# 3. Imports from dashboard.py (Interactive widgets dashboard)
-from dashboard import (
-    ColorGradingDashboard
-)
